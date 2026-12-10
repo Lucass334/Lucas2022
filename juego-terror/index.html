@@ -31,7 +31,7 @@
 <canvas id="c"></canvas>
 
 <div id="hud">
-  <div id="cordura"><div class="lbl">CORDURA</div><div class="bar"><div class="fill" id="fill"></div></div></div>
+  <div id="cordura"><div class="lbl">CORDURA</div><div class="bar"><div class="fill" id="fill"></div></div><div class="lbl" id="robo" style="margin-top:14px;color:#933"></div></div>
   <div id="mic">MICRÓFONO APAGADO</div>
   <div id="ente"></div>
   <div id="tu"></div>
@@ -43,7 +43,8 @@
   <p>Despiertas en un sótano sin puertas. Algo vive en la oscuridad y quiere hablar contigo.</p>
   <p>Responde a sus preguntas <b>en voz alta</b>. También puedes preguntarle cosas.<br>
      Si descubres su nombre y lo pronuncias, quizá te deje ir.</p>
-  <p style="font-size:13px;color:#555">Usa auriculares. Chrome o Edge. Permite el micrófono.</p>
+  <p>Pero cuidado: <b>te está grabando</b>. Cada cosa que dices se la queda… y aprende a hablar como tú.</p>
+  <p style="font-size:13px;color:#555">Usa auriculares. Chrome o Edge. Permite el micrófono.<br>Las grabaciones no salen de tu computadora y se borran al cerrar la página.</p>
   <button id="empezar">ENTRAR</button>
 </div>
 
@@ -118,7 +119,9 @@ function elegirVoz() {
 }
 speechSynthesis.onvoiceschanged = elegirVoz; elegirVoz();
 
+let turno = 0;
 function decir(texto, despues) {
+  const id = ++turno;
   E.hablando = true; pararEscucha(); marcaMic();
   $("ente").textContent = "";
   estatica(0.3, 0.2);
@@ -127,10 +130,86 @@ function decir(texto, despues) {
   const u = new SpeechSynthesisUtterance(texto);
   u.lang = "es-ES"; if (vozES) u.voice = vozES;
   u.pitch = 0.1 + Math.random() * 0.2; u.rate = 0.75;
-  const fin = () => { if (!E.hablando) return; E.hablando = false; marcaMic(); if (despues) despues(); if (E.jugando) escuchar(); };
+  const fin = () => { if (id !== turno) return; turno++; E.hablando = false; marcaMic(); if (despues) despues(); if (E.jugando && !E.hablando) escuchar(); };
   u.onend = fin; u.onerror = fin;
   setTimeout(fin, 2500 + texto.length * 110); // por si el navegador no avisa
   speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+
+// ---------- Voz robada: graba lo que dices y te lo devuelve deformado ----------
+let stream = null, grabador = null, clips = [];
+async function prepararGrabacion() {
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { stream = null; }
+}
+function empezarGrabar() {
+  if (!stream || !window.MediaRecorder || (grabador && grabador.state === "recording")) return;
+  const g = new MediaRecorder(stream); g.trozos = [];
+  g.ondataavailable = e => { if (e.data.size) g.trozos.push(e.data); };
+  g.start(); grabador = g;
+}
+function descartarGrabacion() {
+  if (grabador && grabador.state === "recording") { grabador.onstop = null; grabador.stop(); }
+  grabador = null;
+}
+// Corta la grabación actual y la convierte en un "clip" con lo que dijiste
+function cortarClip(texto) {
+  return new Promise(res => {
+    const g = grabador;
+    if (!g || g.state !== "recording" || !ac) return res(null);
+    grabador = null;
+    g.onstop = async () => {
+      try {
+        const buf = recortar(await ac.decodeAudioData(await new Blob(g.trozos).arrayBuffer()));
+        if (!buf) return res(null);
+        const clip = { texto, buf }; clips.push(clip); if (clips.length > 30) clips.shift();
+        $("robo").textContent = "VOZ ROBADA: " + clips.length + (clips.length === 1 ? " FRAGMENTO" : " FRAGMENTOS");
+        res(clip);
+      } catch (e) { res(null); }
+    };
+    g.stop();
+    if (escuchando) empezarGrabar();
+  });
+}
+// Quita el silencio del principio y del final
+function recortar(buf) {
+  const d = buf.getChannelData(0); let a = 0, b = d.length - 1;
+  while (a < d.length && Math.abs(d[a]) < 0.03) a++;
+  while (b > a && Math.abs(d[b]) < 0.03) b--;
+  const pad = Math.floor(buf.sampleRate * 0.12);
+  a = Math.max(0, a - pad); b = Math.min(d.length, b + pad);
+  if (b - a < buf.sampleRate * 0.25) return null;
+  const out = ac.createBuffer(1, b - a, buf.sampleRate);
+  out.getChannelData(0).set(d.subarray(a, b)); return out;
+}
+// Reproduce un clip: más grave, con eco, a veces al revés
+function sonarClip(clip, { rate = 0.75, reverso = false, vol = 0.9, pan = 0 } = {}) {
+  let buf = clip.buf;
+  if (reverso) { buf = ac.createBuffer(1, clip.buf.length, clip.buf.sampleRate); buf.getChannelData(0).set(clip.buf.getChannelData(0).slice().reverse()); }
+  const src = ac.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
+  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2600;
+  const g = ac.createGain(); g.gain.value = vol * 1.6;
+  const pn = ac.createStereoPanner(); pn.pan.value = pan;
+  const eco = ac.createDelay(); eco.delayTime.value = 0.23;
+  const fb = ac.createGain(); fb.gain.value = 0.45;
+  src.connect(lp); lp.connect(g); g.connect(pn); pn.connect(master);
+  g.connect(eco); eco.connect(fb); fb.connect(eco); fb.connect(pn);
+  src.start();
+  return { src, dur: buf.duration / rate };
+}
+function robarVoz(clip, opciones) {
+  return new Promise(res => {
+    if (!clip || !ac || !E.jugando) return res();
+    const id = ++turno;
+    E.hablando = true; pararEscucha(); marcaMic();
+    $("ente").textContent = "« " + clip.texto + " »";
+    estatica(0.25, 0.2);
+    const { src } = sonarClip(clip, opciones);
+    src.onended = () => setTimeout(() => {
+      if (id === turno) { turno++; E.hablando = false; marcaMic(); if (E.jugando) escuchar(); }
+      res();
+    }, 900);
+  });
 }
 
 // ---------- Reconocimiento de voz ----------
@@ -142,9 +221,9 @@ function prepararReconocimiento() {
   rec.onresult = ev => {
     const r = ev.results[ev.results.length - 1];
     $("tu").textContent = "« " + r[0].transcript + " »";
-    if (r.isFinal) recibir(r[0].transcript);
+    if (r.isFinal) { const clipP = cortarClip(r[0].transcript); recibir(r[0].transcript, clipP); }
   };
-  rec.onend = () => { escuchando = false; marcaMic(); if (E.jugando && !E.hablando && !errorMic) setTimeout(escuchar, 250); };
+  rec.onend = () => { escuchando = false; descartarGrabacion(); marcaMic(); if (E.jugando && !E.hablando && !errorMic) setTimeout(escuchar, 250); };
   rec.onerror = e => {
     const msgs = {
       "not-allowed": "MICRÓFONO BLOQUEADO. Haz clic en el candado o el icono de la cámara junto a la dirección → Micrófono → Permitir, y recarga.",
@@ -156,8 +235,8 @@ function prepararReconocimiento() {
   };
   $("texto").style.display = "block"; // siempre hay respaldo por texto
 }
-function escuchar() { if (rec && !escuchando && !E.hablando) { try { rec.start(); escuchando = true; } catch (e) {} } marcaMic(); }
-function pararEscucha() { if (rec && escuchando) { try { rec.stop(); } catch (e) {} } }
+function escuchar() { if (rec && !escuchando && !E.hablando) { try { rec.start(); escuchando = true; empezarGrabar(); } catch (e) {} } marcaMic(); }
+function pararEscucha() { descartarGrabacion(); if (rec && escuchando) { try { rec.stop(); } catch (e) {} } }
 function marcaMic() {
   if (!rec) return;
   const m = $("mic");
@@ -173,11 +252,13 @@ $("entrada").addEventListener("keydown", e => {
 // ---------- Preguntas que hace el ente ----------
 const PREGUNTAS = [
   { p: "¿Cómo te llamas?", r: t => {
-      const m = t.match(/(?:me llamo|soy|mi nombre es)\s+(\w+)/); const n = m ? m[1] : t.split(" ").pop();
-      E.nombreJugador = n; return `${n}... Lo escribiré en la pared. Con las uñas.`; } },
+      const m = t.match(/(?:me llamo|soy|mi nombre es)\s+(\w+)/); let n = m ? m[1] : t.split(" ").pop(); n = n.charAt(0).toUpperCase() + n.slice(1);
+      E.nombreJugador = n; E.robar = true; return `${n}... Lo escribiré en la pared. Escucha cómo suena cuando lo digo yo:`; } },
   { p: "¿Estás solo?", r: t => tiene(t, "si", "solo") && !tiene(t, "no") ? (dano(5), "No. Ya no.") : (dano(10), "Mentira. Puedo oír que no hay nadie contigo.") },
   { p: "¿Me dejas entrar?", r: t => tiene(t, "no") ? (cura(5), "...Entonces esperaré. Siempre espero.") : (dano(25), "Gracias. Ya estoy dentro.") },
-  { p: "¿Cuál es tu mayor miedo?", r: t => { E.miedo = t; return `${t}... Qué curioso. Ahora yo también lo sé.`; } },
+  { p: "¿Cuál es tu mayor miedo?", r: t => { E.miedo = t; E.robar = true; return "Qué curioso. Dilo otra vez... ah, no hace falta. Ya lo digo yo:"; } },
+  { p: "Repite conmigo: no tengo miedo.", r: t => { E.robar = true; if (!tiene(t, "miedo")) dano(8); return "Otra vez. Pero ahora con tu voz en mi boca:"; } },
+  { p: "Dime algo bonito. Lo guardaré para siempre.", r: () => { E.robar = true; cura(5); return "Gracias. Ahora es mío. Escucha:"; } },
   { p: "¿Qué hay detrás de ti?", r: t => (dano(8), "No te gires. Tú respondiste " + t + ". Yo veo otra cosa.") },
   { p: "¿Me quieres?", r: t => tiene(t, "si") ? (cura(8), "Nadie me había dicho eso en ochenta años.") : (dano(12), "Nadie me quiere. Por eso estoy aquí abajo.") },
   { p: "¿Qué número estoy pensando? Del uno al tres.", r: t => {
@@ -212,22 +293,27 @@ function responderJugador(t) {
   if (tiene(t, "como moriste", "estas muerta", "eres un fantasma")) return "Bajé a buscar algo. La puerta se cerró. Como la tuya.";
   if (tiene(t, "cuantos anos", "edad")) return "Tenía doce. Ahora tengo todos.";
   if (tiene(t, "donde estas")) return azar(["Detrás.", "En la esquina donde no llega la luz.", "Más cerca que antes."]);
-  if (tiene(t, "ayuda", "socorro")) return (dano(5), "Nadie baja aquí. Grita más fuerte, me gusta.");
+  if (tiene(t, "ayuda", "socorro")) { E.robar = true; dano(5); return "Nadie baja aquí. Mira, así suenas tú:"; }
   if (E.miedo && Math.random() < 0.3) return `Hablas mucho para alguien que teme a ${E.miedo}.`;
-  return azar(["¿Qué?", "Habla más alto. No te oigo desde aquí... espera, sí te oigo.", "Shhh.", "Repítelo. Me gusta tu voz.", "Jajajaja.", "No es momento de preguntas."]);
+  return azar(["¿Qué?", "Habla más alto. No te oigo desde aquí... espera, sí te oigo.", "Shhh.", (E.robar = true, "Me gusta tu voz. Me la quedo:"), "Jajajaja.", "No es momento de preguntas."]);
 }
 
 // ---------- Entrada principal ----------
-function recibir(crudo) {
+function recibir(crudo, clipP) {
   if (!E.jugando || E.hablando) return;
   const t = norm(crudo); if (!t) return;
   if (t.includes(NOMBRE_ENTE)) return ganar();
+  E.robar = false;
+  let resp;
   if (E.preguntaActual) {
     const q = E.preguntaActual; E.preguntaActual = null; E.preguntasHechas++;
-    decir(q.r(t));
+    resp = q.r(t);
   } else {
-    decir(responderJugador(t));
+    resp = responderJugador(t);
   }
+  // Si toca, la entidad repite lo que acabas de decir con TU voz deformada
+  if (E.robar && clipP) decir(resp, () => clipP.then(c => c && robarVoz(c, { rate: 0.72 })));
+  else decir(resp);
 }
 
 // ---------- Cordura ----------
@@ -241,12 +327,13 @@ function ganar() {
 function perder() {
   E.jugando = false; pararEscucha(); speechSynthesis.cancel();
   E.susto = 1; grito();
-  setTimeout(() => mostrarFin("TE QUEDASTE", (E.nombreJugador ? E.nombreJugador + " ya" : "Ya") + " no sube del sótano. Pero a veces, de noche, se oye tu voz respondiendo preguntas."), 1800);
+  clips.slice(-8).forEach((c, i) => setTimeout(() => sonarClip(c, { rate: 0.55 + Math.random() * 0.6, reverso: i % 2 === 1, pan: Math.random() * 2 - 1, vol: 1 }), 300 + i * 180));
+  setTimeout(() => mostrarFin("TE QUEDASTE", (E.nombreJugador ? E.nombreJugador + " ya" : "Ya") + " no sube del sótano. Pero a veces, de noche, se oye tu voz respondiendo preguntas. Es la suya."), 1800);
 }
 function mostrarFin(t, x) { $("finTitulo").textContent = t; $("finTexto").textContent = x; $("fin").classList.remove("oculto"); }
 
 // ---------- Bucle de juego ----------
-let ultimo = performance.now(), sigPregunta = 0, sigLatido = 0;
+let ultimo = performance.now(), sigPregunta = 0, sigLatido = 0, sigSusurro = performance.now() + 30000;
 function tick(ahora) {
   const dt = (ahora - ultimo) / 1000; ultimo = ahora;
   if (E.jugando) {
@@ -258,6 +345,11 @@ function tick(ahora) {
     if (!E.preguntaActual && !E.hablando && ahora > sigPregunta) { sigPregunta = ahora + 9000 + Math.random() * 9000; nuevaPregunta(); }
     if (E.cordura < 40 && ahora > sigLatido) { latido(); sigLatido = ahora + 400 + E.cordura * 20; }
     if (Math.random() < dt * 0.05) estatica(0.2, 0.1);
+    if (clips.length && !E.hablando && !E.preguntaActual && ahora > sigSusurro) {
+      sigSusurro = ahora + 20000 + Math.random() * 20000;
+      robarVoz(azar(clips), { rate: 0.6 + Math.random() * 0.3, reverso: Math.random() < 0.5, vol: 0.45, pan: Math.random() < 0.5 ? -0.9 : 0.9 });
+      E.cara = 0.8;
+    }
     if (E.cordura <= 0) perder();
   }
   $("fill").style.width = E.cordura + "%";
@@ -354,7 +446,7 @@ requestAnimationFrame(tick);
 // ---------- Inicio ----------
 $("empezar").onclick = () => {
   $("inicio").classList.add("oculto");
-  iniciarAudio(); prepararReconocimiento(); elegirVoz();
+  iniciarAudio(); prepararGrabacion(); prepararReconocimiento(); elegirVoz();
   E.jugando = true; sigPregunta = performance.now() + 14000;
   decir("Hola. Por fin alguien bajó. Hace tanto que nadie me habla...");
 };
