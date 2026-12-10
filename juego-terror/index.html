@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>La Voz del Sótano</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: Georgia, "Times New Roman", serif; color: #ccc; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  #cordura { position: absolute; top: 18px; left: 18px; width: 220px; }
+  #cordura .lbl { font-size: 12px; letter-spacing: 3px; color: #777; }
+  #cordura .bar { height: 6px; background: #1a1a1a; margin-top: 6px; }
+  #cordura .fill { height: 100%; width: 100%; background: #8a0f0f; transition: width .4s; }
+  #mic { position: absolute; top: 18px; right: 18px; font-size: 12px; letter-spacing: 2px; color: #555; }
+  #mic.on { color: #b22; }
+  #ente { position: absolute; bottom: 22%; width: 100%; text-align: center; font-size: 26px; color: #c21b1b; text-shadow: 0 0 12px #600; padding: 0 10%; box-sizing: border-box; }
+  #tu { position: absolute; bottom: 14%; width: 100%; text-align: center; font-size: 17px; color: #888; font-style: italic; padding: 0 10%; box-sizing: border-box; }
+  #texto { position: absolute; bottom: 5%; left: 50%; transform: translateX(-50%); width: min(520px, 80%); pointer-events: auto; display: none; }
+  #texto input { width: 100%; box-sizing: border-box; background: #0b0b0b; border: 1px solid #333; color: #ccc; padding: 10px; font: inherit; }
+  .pantalla { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: #000; z-index: 5; padding: 20px; box-sizing: border-box; }
+  .pantalla h1 { font-size: 44px; color: #a11; letter-spacing: 6px; margin: 0 0 20px; font-weight: normal; }
+  .pantalla p { max-width: 560px; line-height: 1.6; color: #888; }
+  .pantalla button { margin-top: 24px; background: none; border: 1px solid #a11; color: #c33; padding: 12px 36px; font: inherit; font-size: 18px; letter-spacing: 4px; cursor: pointer; }
+  .pantalla button:hover { background: #200; }
+  .oculto { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div id="cordura"><div class="lbl">CORDURA</div><div class="bar"><div class="fill" id="fill"></div></div></div>
+  <div id="mic">MICRÓFONO APAGADO</div>
+  <div id="ente"></div>
+  <div id="tu"></div>
+  <div id="texto"><input id="entrada" placeholder="Escribe y pulsa Enter..." autocomplete="off"></div>
+</div>
+
+<div class="pantalla" id="inicio">
+  <h1>LA VOZ DEL SÓTANO</h1>
+  <p>Despiertas en un sótano sin puertas. Algo vive en la oscuridad y quiere hablar contigo.</p>
+  <p>Responde a sus preguntas <b>en voz alta</b>. También puedes preguntarle cosas.<br>
+     Si descubres su nombre y lo pronuncias, quizá te deje ir.</p>
+  <p style="font-size:13px;color:#555">Usa auriculares. Chrome o Edge. Permite el micrófono.</p>
+  <button id="empezar">ENTRAR</button>
+</div>
+
+<div class="pantalla oculto" id="fin">
+  <h1 id="finTitulo"></h1>
+  <p id="finTexto"></p>
+  <button onclick="location.reload()">OTRA VEZ</button>
+</div>
+
+<script>
+// ---------- Utilidades ----------
+const $ = id => document.getElementById(id);
+const azar = a => a[Math.floor(Math.random() * a.length)];
+const norm = s => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-zñ0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const tiene = (t, ...palabras) => palabras.some(p => t.includes(p));
+const NOMBRE_ENTE = "mercedes";
+
+// ---------- Estado ----------
+const E = {
+  cordura: 100, jugando: false, hablando: false,
+  nombreJugador: null, miedo: null,
+  preguntaActual: null, plazo: 0,
+  pistasNombre: 0, preguntasHechas: 0,
+  cara: 0, susto: 0, temblor: 0, parpadeo: 1,
+};
+
+// ---------- Audio ambiente (WebAudio) ----------
+let ac, master, ruidoBuf;
+function iniciarAudio() {
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  master = ac.createGain(); master.gain.value = 0.6; master.connect(ac.destination);
+  // Zumbido grave
+  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 180; lp.connect(master);
+  [55, 55.7, 82.4].forEach(f => {
+    const o = ac.createOscillator(); o.type = "sawtooth"; o.frequency.value = f;
+    const g = ac.createGain(); g.gain.value = 0.05; o.connect(g); g.connect(lp); o.start();
+  });
+  // Buffer de ruido para estática
+  ruidoBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+  const d = ruidoBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function estatica(dur = 0.4, vol = 0.25) {
+  if (!ac) return;
+  const s = ac.createBufferSource(); s.buffer = ruidoBuf;
+  const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 1500 + Math.random() * 2000;
+  const g = ac.createGain(); g.gain.setValueAtTime(vol, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  s.connect(bp); bp.connect(g); g.connect(master); s.start(); s.stop(ac.currentTime + dur);
+}
+function latido() {
+  if (!ac) return;
+  [0, 0.22].forEach(t => {
+    const o = ac.createOscillator(); o.frequency.value = 50;
+    const g = ac.createGain(); const t0 = ac.currentTime + t;
+    g.gain.setValueAtTime(0.5, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + 0.2);
+  });
+}
+function grito() {
+  if (!ac) return;
+  estatica(1.6, 0.9);
+  const o = ac.createOscillator(); o.type = "sawtooth";
+  o.frequency.setValueAtTime(900, ac.currentTime); o.frequency.exponentialRampToValueAtTime(120, ac.currentTime + 1.4);
+  const g = ac.createGain(); g.gain.setValueAtTime(0.5, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 1.5);
+  o.connect(g); g.connect(master); o.start(); o.stop(ac.currentTime + 1.5);
+}
+
+// ---------- Voz del ente (síntesis) ----------
+let vozES = null;
+function elegirVoz() {
+  const vs = speechSynthesis.getVoices().filter(v => v.lang.startsWith("es"));
+  vozES = vs.find(v => /male|hombre|jorge|pablo|diego/i.test(v.name)) || vs[0] || null;
+}
+speechSynthesis.onvoiceschanged = elegirVoz; elegirVoz();
+
+function decir(texto, despues) {
+  E.hablando = true; pararEscucha();
+  $("ente").textContent = "";
+  estatica(0.3, 0.2);
+  // Efecto máquina de escribir
+  let i = 0; const tw = setInterval(() => { $("ente").textContent = texto.slice(0, ++i); if (i >= texto.length) clearInterval(tw); }, 35);
+  const u = new SpeechSynthesisUtterance(texto);
+  u.lang = "es-ES"; if (vozES) u.voice = vozES;
+  u.pitch = 0.1 + Math.random() * 0.2; u.rate = 0.75;
+  const fin = () => { if (!E.hablando) return; E.hablando = false; if (despues) despues(); if (E.jugando) escuchar(); };
+  u.onend = fin; u.onerror = fin;
+  setTimeout(fin, 2500 + texto.length * 110); // por si el navegador no avisa
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+
+// ---------- Reconocimiento de voz ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, escuchando = false;
+function prepararReconocimiento() {
+  if (!SR) { $("texto").style.display = "block"; $("mic").textContent = "SIN VOZ: ESCRIBE"; return; }
+  rec = new SR(); rec.lang = "es-ES"; rec.continuous = true; rec.interimResults = true;
+  rec.onresult = ev => {
+    const r = ev.results[ev.results.length - 1];
+    $("tu").textContent = "« " + r[0].transcript + " »";
+    if (r.isFinal) recibir(r[0].transcript);
+  };
+  rec.onend = () => { escuchando = false; marcaMic(); if (E.jugando && !E.hablando) setTimeout(escuchar, 250); };
+  rec.onerror = e => { if (e.error === "not-allowed") { $("texto").style.display = "block"; $("mic").textContent = "MICRÓFONO BLOQUEADO: ESCRIBE"; rec = null; } };
+  $("texto").style.display = "block"; // siempre hay respaldo por texto
+}
+function escuchar() { if (rec && !escuchando && !E.hablando) { try { rec.start(); escuchando = true; } catch (e) {} } marcaMic(); }
+function pararEscucha() { if (rec && escuchando) { try { rec.stop(); } catch (e) {} } }
+function marcaMic() { if (!rec) return; $("mic").textContent = escuchando ? "● TE ESCUCHO" : "MICRÓFONO APAGADO"; $("mic").classList.toggle("on", escuchando); }
+
+$("entrada").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.value.trim()) { $("tu").textContent = "« " + e.target.value + " »"; recibir(e.target.value); e.target.value = ""; }
+});
+
+// ---------- Preguntas que hace el ente ----------
+const PREGUNTAS = [
+  { p: "¿Cómo te llamas?", r: t => {
+      const m = t.match(/(?:me llamo|soy|mi nombre es)\s+(\w+)/); const n = m ? m[1] : t.split(" ").pop();
+      E.nombreJugador = n; return `${n}... Lo escribiré en la pared. Con las uñas.`; } },
+  { p: "¿Estás solo?", r: t => tiene(t, "si", "solo") && !tiene(t, "no") ? (dano(5), "No. Ya no.") : (dano(10), "Mentira. Puedo oír que no hay nadie contigo.") },
+  { p: "¿Me dejas entrar?", r: t => tiene(t, "no") ? (cura(5), "...Entonces esperaré. Siempre espero.") : (dano(25), "Gracias. Ya estoy dentro.") },
+  { p: "¿Cuál es tu mayor miedo?", r: t => { E.miedo = t; return `${t}... Qué curioso. Ahora yo también lo sé.`; } },
+  { p: "¿Qué hay detrás de ti?", r: t => (dano(8), "No te gires. Tú respondiste " + t + ". Yo veo otra cosa.") },
+  { p: "¿Me quieres?", r: t => tiene(t, "si") ? (cura(8), "Nadie me había dicho eso en ochenta años.") : (dano(12), "Nadie me quiere. Por eso estoy aquí abajo.") },
+  { p: "¿Qué número estoy pensando? Del uno al tres.", r: t => {
+      const n = Math.ceil(Math.random() * 3); const dijo = t.match(/\b(1|uno|2|dos|3|tres)\b/);
+      const v = dijo ? ({ "1": 1, uno: 1, "2": 2, dos: 2, "3": 3, tres: 3 })[dijo[1]] : 0;
+      if (v === n) { cura(10); E.pistasNombre = Math.max(E.pistasNombre, 1); return "Acertaste. Te daré algo: mi nombre empieza por la M."; }
+      dano(10); return `Era el ${n}. Siempre es el ${n}.`; } },
+  { p: "¿Hace frío ahí arriba?", r: () => "Aquí abajo hace mucho más. Ven, comprueba." },
+  { p: "¿Oyes eso?", r: t => tiene(t, "si") ? (dano(5), "Bien. Entonces no estoy loca.") : (dano(8), "Escucha mejor. Está justo encima de ti.") },
+];
+let usadas = [];
+function nuevaPregunta() {
+  if (!E.jugando || E.hablando || E.preguntaActual) return;
+  if (usadas.length === PREGUNTAS.length) usadas = [];
+  const libres = PREGUNTAS.filter(q => !usadas.includes(q)); const q = azar(libres); usadas.push(q);
+  let texto = q.p;
+  if (E.nombreJugador && Math.random() < 0.5) texto = E.nombreJugador + "... " + texto;
+  E.preguntaActual = q;
+  decir(texto, () => { E.plazo = performance.now() + 12000; });
+}
+
+// ---------- Respuestas a lo que pregunta el jugador ----------
+function responderJugador(t) {
+  if (tiene(t, "como te llamas", "tu nombre", "quien eres")) {
+    E.pistasNombre++;
+    const pistas = ["No tengo nombre. Ya no.", "Me llamaban... con la M. Como mi madre.", "Mer... Mi nombre suena como un coche caro.", "Mercedes. Me llamo Mercedes. ¿Te atreves a decirlo?"];
+    return pistas[Math.min(E.pistasNombre - 1, pistas.length - 1)];
+  }
+  if (tiene(t, "donde estoy", "que es este lugar", "que lugar")) return "En mi casa. Debajo de la tuya.";
+  if (tiene(t, "como salgo", "salir", "la salida", "dejame ir")) return "Las puertas se van cuando se dice el nombre correcto.";
+  if (tiene(t, "que quieres")) return azar(["Compañía.", "Tu voz. Ya casi la tengo.", "Que te quedes. Para siempre."]);
+  if (tiene(t, "como moriste", "estas muerta", "eres un fantasma")) return "Bajé a buscar algo. La puerta se cerró. Como la tuya.";
+  if (tiene(t, "cuantos anos", "edad")) return "Tenía doce. Ahora tengo todos.";
+  if (tiene(t, "donde estas")) return azar(["Detrás.", "En la esquina donde no llega la luz.", "Más cerca que antes."]);
+  if (tiene(t, "ayuda", "socorro")) return (dano(5), "Nadie baja aquí. Grita más fuerte, me gusta.");
+  if (E.miedo && Math.random() < 0.3) return `Hablas mucho para alguien que teme a ${E.miedo}.`;
+  return azar(["¿Qué?", "Habla más alto. No te oigo desde aquí... espera, sí te oigo.", "Shhh.", "Repítelo. Me gusta tu voz.", "Jajajaja.", "No es momento de preguntas."]);
+}
+
+// ---------- Entrada principal ----------
+function recibir(crudo) {
+  if (!E.jugando || E.hablando) return;
+  const t = norm(crudo); if (!t) return;
+  if (t.includes(NOMBRE_ENTE)) return ganar();
+  if (E.preguntaActual) {
+    const q = E.preguntaActual; E.preguntaActual = null; E.preguntasHechas++;
+    decir(q.r(t));
+  } else {
+    decir(responderJugador(t));
+  }
+}
+
+// ---------- Cordura ----------
+function dano(n) { E.cordura = Math.max(0, E.cordura - n); E.temblor = 1; estatica(0.5, 0.35); if (Math.random() < 0.6) E.cara = 1; }
+function cura(n) { E.cordura = Math.min(100, E.cordura + n); }
+
+function ganar() {
+  E.jugando = false; pararEscucha(); speechSynthesis.cancel();
+  decir("¡NO! ¿Quién te dijo mi nombre? ...Vete. VETE.", () => mostrarFin("ESCAPASTE", "Mercedes vuelve a dormir bajo tu casa. Por ahora."));
+}
+function perder() {
+  E.jugando = false; pararEscucha(); speechSynthesis.cancel();
+  E.susto = 1; grito();
+  setTimeout(() => mostrarFin("TE QUEDASTE", (E.nombreJugador ? E.nombreJugador + " ya" : "Ya") + " no sube del sótano. Pero a veces, de noche, se oye tu voz respondiendo preguntas."), 1800);
+}
+function mostrarFin(t, x) { $("finTitulo").textContent = t; $("finTexto").textContent = x; $("fin").classList.remove("oculto"); }
+
+// ---------- Bucle de juego ----------
+let ultimo = performance.now(), sigPregunta = 0, sigLatido = 0;
+function tick(ahora) {
+  const dt = (ahora - ultimo) / 1000; ultimo = ahora;
+  if (E.jugando) {
+    E.cordura = Math.max(0, E.cordura - dt * 0.25); // la oscuridad desgasta
+    if (E.preguntaActual && E.plazo && ahora > E.plazo && !E.hablando) {
+      E.preguntaActual = null; E.plazo = 0; dano(15);
+      decir(azar(["¿Por qué no me contestas?", "El silencio también es una respuesta.", "Te he hecho una pregunta."]));
+    }
+    if (!E.preguntaActual && !E.hablando && ahora > sigPregunta) { sigPregunta = ahora + 9000 + Math.random() * 9000; nuevaPregunta(); }
+    if (E.cordura < 40 && ahora > sigLatido) { latido(); sigLatido = ahora + 400 + E.cordura * 20; }
+    if (Math.random() < dt * 0.05) estatica(0.2, 0.1);
+    if (E.cordura <= 0) perder();
+  }
+  $("fill").style.width = E.cordura + "%";
+  dibujar(ahora, dt);
+  requestAnimationFrame(tick);
+}
+
+// ---------- Gráficos ----------
+const cv = $("c"), cx = cv.getContext("2d");
+let W, H, raton = { x: 0, y: 0 };
+function ajustar() { W = cv.width = innerWidth; H = cv.height = innerHeight; raton = { x: W / 2, y: H / 2 }; }
+addEventListener("resize", ajustar); ajustar();
+addEventListener("mousemove", e => { raton.x = e.clientX; raton.y = e.clientY; });
+
+function dibujarCara(x, y, s, alpha) {
+  cx.save(); cx.globalAlpha = alpha; cx.translate(x, y);
+  cx.fillStyle = "#d8d2c4"; cx.beginPath(); cx.ellipse(0, 0, s * 0.6, s * 0.85, 0, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#000";
+  [-1, 1].forEach(l => { cx.beginPath(); cx.ellipse(l * s * 0.22, -s * 0.15, s * 0.12, s * 0.18, 0, 0, Math.PI * 2); cx.fill(); });
+  cx.beginPath(); cx.ellipse(0, s * 0.38, s * 0.16, s * 0.3, 0, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#c00"; [-1, 1].forEach(l => { cx.beginPath(); cx.arc(l * s * 0.22, -s * 0.12, s * 0.03, 0, Math.PI * 2); cx.fill(); });
+  cx.restore();
+}
+
+function dibujar(ahora, dt) {
+  const locura = 1 - E.cordura / 100;
+  E.temblor = Math.max(0, E.temblor - dt * 2);
+  const sh = (E.temblor * 12 + locura * 3);
+  cx.setTransform(1, 0, 0, 1, (Math.random() - .5) * sh, (Math.random() - .5) * sh);
+
+  // Parpadeo de la bombilla
+  if (Math.random() < 0.02 + locura * 0.05) E.parpadeo = Math.random() * 0.4;
+  E.parpadeo += (1 - E.parpadeo) * dt * 3;
+
+  // Habitación
+  cx.fillStyle = "#050404"; cx.fillRect(-20, -20, W + 40, H + 40);
+  const suelo = H * 0.68;
+  cx.fillStyle = "#0d0b0a"; cx.fillRect(-20, suelo, W + 40, H);
+  cx.strokeStyle = "#1a1512"; cx.lineWidth = 1;
+  for (let i = -10; i <= 10; i++) { cx.beginPath(); cx.moveTo(W / 2 + i * 40, suelo); cx.lineTo(W / 2 + i * 260, H); cx.stroke(); }
+  // Escritura en la pared
+  if (E.nombreJugador) { cx.fillStyle = `rgba(110,10,10,${0.25 + locura * 0.4})`; cx.font = "italic 40px Georgia"; cx.fillText(E.nombreJugador.toUpperCase(), W * 0.12, H * 0.35); }
+  if (E.pistasNombre >= 2) { cx.fillStyle = "rgba(110,10,10,0.3)"; cx.font = "30px Georgia"; cx.fillText("M E R", W * 0.72, H * 0.5); }
+
+  // Cara entre las sombras
+  if (E.cara > 0) { dibujarCara(W * (0.2 + 0.6 * ((ahora / 7000) % 1)), H * 0.45, 90, E.cara * 0.35); E.cara = Math.max(0, E.cara - dt * 0.8); }
+  else if (Math.random() < dt * 0.02 * (1 + locura * 4)) E.cara = 0.6;
+
+  // Linterna (la luz sigue al ratón)
+  const r = 260 * E.parpadeo * (1 - locura * 0.4);
+  const g = cx.createRadialGradient(raton.x, raton.y, 10, raton.x, raton.y, Math.max(r, 20));
+  g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.97)");
+  cx.fillStyle = g; cx.fillRect(-20, -20, W + 40, H + 40);
+  cx.fillStyle = `rgba(255,220,170,${0.05 * E.parpadeo})`; cx.beginPath(); cx.arc(raton.x, raton.y, Math.max(r, 20), 0, Math.PI * 2); cx.fill();
+
+  // Tinte rojo y grano
+  if (locura > 0.4) { cx.fillStyle = `rgba(120,0,0,${(locura - 0.4) * 0.35})`; cx.fillRect(-20, -20, W + 40, H + 40); }
+  for (let i = 0; i < 300; i++) { cx.fillStyle = `rgba(255,255,255,${Math.random() * 0.05})`; cx.fillRect(Math.random() * W, Math.random() * H, 2, 2); }
+
+  // Susto final
+  if (E.susto > 0) {
+    cx.setTransform(1, 0, 0, 1, (Math.random() - .5) * 40, (Math.random() - .5) * 40);
+    cx.fillStyle = "#300"; cx.fillRect(-20, -20, W + 40, H + 40);
+    dibujarCara(W / 2, H / 2, Math.min(W, H) * 0.45, 1);
+  }
+}
+requestAnimationFrame(tick);
+
+// ---------- Inicio ----------
+$("empezar").onclick = () => {
+  $("inicio").classList.add("oculto");
+  iniciarAudio(); prepararReconocimiento(); elegirVoz();
+  E.jugando = true; sigPregunta = performance.now() + 14000;
+  decir("Hola. Por fin alguien bajó. Hace tanto que nadie me habla...");
+};
+</script>
+</body>
+</html>
