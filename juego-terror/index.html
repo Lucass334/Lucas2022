@@ -274,29 +274,54 @@ function dibujar(ahora, dt) {
   cx.setTransform(1, 0, 0, 1, (Math.random() - .5) * sh, (Math.random() - .5) * sh);
 
   // Parpadeo de la bombilla
-  if (Math.random() < 0.02 + locura * 0.05) E.parpadeo = Math.random() * 0.4;
+  if (Math.random() < 0.015 + locura * 0.04) E.parpadeo = 0.45 + Math.random() * 0.3;
   E.parpadeo += (1 - E.parpadeo) * dt * 3;
 
   // Habitación
-  cx.fillStyle = "#050404"; cx.fillRect(-20, -20, W + 40, H + 40);
   const suelo = H * 0.68;
-  cx.fillStyle = "#0d0b0a"; cx.fillRect(-20, suelo, W + 40, H);
-  cx.strokeStyle = "#1a1512"; cx.lineWidth = 1;
+  // Pared de ladrillos
+  cx.fillStyle = "#2a211c"; cx.fillRect(-20, -20, W + 40, suelo + 20);
+  cx.strokeStyle = "#1a1411"; cx.lineWidth = 2;
+  for (let y = 0, f = 0; y < suelo; y += 34, f++) {
+    cx.beginPath(); cx.moveTo(0, y); cx.lineTo(W, y); cx.stroke();
+    for (let x = (f % 2) * 40; x < W; x += 80) { cx.beginPath(); cx.moveTo(x, y); cx.lineTo(x, Math.min(y + 34, suelo)); cx.stroke(); }
+  }
+  // Manchas de humedad
+  [[0.25, 0.3, 120], [0.7, 0.2, 160], [0.55, 0.55, 90]].forEach(([mx, my, mr]) => {
+    const h = cx.createRadialGradient(W * mx, H * my, 0, W * mx, H * my, mr);
+    h.addColorStop(0, "rgba(15,20,10,0.6)"); h.addColorStop(1, "rgba(15,20,10,0)");
+    cx.fillStyle = h; cx.fillRect(W * mx - mr, H * my - mr, mr * 2, mr * 2);
+  });
+  // Puerta tapiada
+  cx.fillStyle = "#1c1410"; cx.fillRect(W * 0.42, suelo - H * 0.36, W * 0.16, H * 0.36);
+  cx.strokeStyle = "#3d2e24"; cx.lineWidth = 10;
+  [[0.1, 0.3], [0.4, 0.75], [0.65, 0.5]].forEach(([a, b]) => { cx.beginPath(); cx.moveTo(W * 0.40, suelo - H * 0.36 * (1 - a)); cx.lineTo(W * 0.60, suelo - H * 0.36 * (1 - b)); cx.stroke(); });
+  // Suelo
+  cx.fillStyle = "#2a201a"; cx.fillRect(-20, suelo, W + 40, H);
+  cx.strokeStyle = "#33281f"; cx.lineWidth = 1;
   for (let i = -10; i <= 10; i++) { cx.beginPath(); cx.moveTo(W / 2 + i * 40, suelo); cx.lineTo(W / 2 + i * 260, H); cx.stroke(); }
+  // Bombilla colgando
+  cx.strokeStyle = "#111"; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(W / 2, 0); cx.lineTo(W / 2, H * 0.12); cx.stroke();
+  const bg = cx.createRadialGradient(W / 2, H * 0.14, 0, W / 2, H * 0.14, 300 * E.parpadeo);
+  bg.addColorStop(0, `rgba(255,200,120,${0.5 * E.parpadeo})`); bg.addColorStop(1, "rgba(255,200,120,0)");
+  cx.fillStyle = bg; cx.fillRect(W / 2 - 300, 0, 600, H * 0.6);
+  cx.fillStyle = `rgba(255,225,160,${E.parpadeo})`; cx.beginPath(); cx.arc(W / 2, H * 0.14, 9, 0, Math.PI * 2); cx.fill();
   // Escritura en la pared
-  if (E.nombreJugador) { cx.fillStyle = `rgba(110,10,10,${0.25 + locura * 0.4})`; cx.font = "italic 40px Georgia"; cx.fillText(E.nombreJugador.toUpperCase(), W * 0.12, H * 0.35); }
-  if (E.pistasNombre >= 2) { cx.fillStyle = "rgba(110,10,10,0.3)"; cx.font = "30px Georgia"; cx.fillText("M E R", W * 0.72, H * 0.5); }
+  if (E.nombreJugador) { cx.fillStyle = `rgba(130,10,10,${0.5 + locura * 0.4})`; cx.font = "italic 40px Georgia"; cx.fillText(E.nombreJugador.toUpperCase(), W * 0.12, H * 0.35); }
+  if (E.pistasNombre >= 2) { cx.fillStyle = "rgba(130,10,10,0.55)"; cx.font = "30px Georgia"; cx.fillText("M E R", W * 0.72, H * 0.5); }
 
   // Cara entre las sombras
   if (E.cara > 0) { dibujarCara(W * (0.2 + 0.6 * ((ahora / 7000) % 1)), H * 0.45, 90, E.cara * 0.35); E.cara = Math.max(0, E.cara - dt * 0.8); }
   else if (Math.random() < dt * 0.02 * (1 + locura * 4)) E.cara = 0.6;
 
   // Linterna (la luz sigue al ratón)
-  const r = 260 * E.parpadeo * (1 - locura * 0.4);
+  const r = 400 * E.parpadeo * (1 - locura * 0.3);
   const g = cx.createRadialGradient(raton.x, raton.y, 10, raton.x, raton.y, Math.max(r, 20));
-  g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.97)");
+  g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.6, "rgba(0,0,0,0.35)"); g.addColorStop(1, `rgba(0,0,0,${0.7 + locura * 0.2})`);
   cx.fillStyle = g; cx.fillRect(-20, -20, W + 40, H + 40);
-  cx.fillStyle = `rgba(255,220,170,${0.05 * E.parpadeo})`; cx.beginPath(); cx.arc(raton.x, raton.y, Math.max(r, 20), 0, Math.PI * 2); cx.fill();
+  const lz = cx.createRadialGradient(raton.x, raton.y, 0, raton.x, raton.y, Math.max(r, 20));
+  lz.addColorStop(0, `rgba(255,220,170,${0.14 * E.parpadeo})`); lz.addColorStop(1, "rgba(255,220,170,0)");
+  cx.fillStyle = lz; cx.fillRect(-20, -20, W + 40, H + 40);
 
   // Tinte rojo y grano
   if (locura > 0.4) { cx.fillStyle = `rgba(120,0,0,${(locura - 0.4) * 0.35})`; cx.fillRect(-20, -20, W + 40, H + 40); }
